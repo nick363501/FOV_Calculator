@@ -368,12 +368,39 @@ function setStatus(msg, cls){
 function lookupLocalCoords(q){
   var key = normalizeDesignation(q);
   if(!key) return null;
+  var cw = CALDWELL_BY_ID[key];
+  if(cw){
+    if(cw[3] !== null && cw[4] !== null) return {ra: cw[3], dec: cw[4]};
+    return cw[2] ? lookupLocalCoords(cw[2]) : null;
+  }
   var lists = [typeof NGC_CATALOG !== 'undefined' && NGC_CATALOG, MESSIER, typeof NGC_IC !== 'undefined' && NGC_IC];
   for(var i=0;i<lists.length;i++){
     if(!lists[i]) continue;
     for(var j=0;j<lists[i].length;j++){
       var r = lists[i][j];
       if(r[0] === key) return {ra: r[2], dec: r[3]};
+    }
+  }
+  return null;
+}
+
+// Common name -> designation from the bundled lists ("rosette nebula" -> "C49",
+// "rosette" -> "C49"). Exact name match first, then a substring match; the curated
+// Messier / Caldwell / popular lists win over the full OpenNGC catalog.
+function lookupLocalByName(q){
+  var s = String(q || '').trim().toLowerCase();
+  if(s.length < 3) return null;
+  var lists = [typeof MESSIER !== 'undefined' && MESSIER, typeof CALDWELL !== 'undefined' && CALDWELL,
+               typeof NGC_IC !== 'undefined' && NGC_IC, typeof NGC_CATALOG !== 'undefined' && NGC_CATALOG];
+  function clean(n){ return String(n || '').toLowerCase().replace(/\s*\([^)]*\)\s*$/, ''); }
+  var pass, i, j, n;
+  for(pass = 0; pass < 2; pass++){
+    for(i = 0; i < lists.length; i++){
+      if(!lists[i]) continue;
+      for(j = 0; j < lists[i].length; j++){
+        n = clean(lists[i][j][1]);
+        if(pass === 0 ? n === s : (s.length >= 4 && n.indexOf(s) !== -1)) return lists[i][j][0];
+      }
     }
   }
   return null;
@@ -392,6 +419,10 @@ function goTo(query, opts){
   }
 
   var local = lookupLocalCoords(query);
+  if(!local){
+    var byName = lookupLocalByName(query);
+    if(byName){ query = byName; local = lookupLocalCoords(byName); }
+  }
   if(local){
     aladin.gotoRaDec(local.ra, local.dec);
     show(local.ra, local.dec);
@@ -408,7 +439,7 @@ function goTo(query, opts){
       show(ra, dec);
     },
     error: function(){
-      setStatus('Could not find "'+query+'". Try a designation like M42, NGC 7000, or IC 434.', 'error');
+      setStatus('Could not find "'+query+'". Try a designation like M42, C49, NGC 7000, or IC 434.', 'error');
     }
   });
 }
@@ -420,6 +451,16 @@ function buildMessierSelect(){
     var opt = document.createElement('option');
     opt.value = m[0];
     opt.textContent = m[0] + ' — ' + m[1];
+    sel.appendChild(opt);
+  });
+}
+function buildCaldwellSelect(){
+  var sel = document.getElementById('caldwellSelect');
+  if(!sel || typeof CALDWELL === 'undefined') return;
+  CALDWELL.forEach(function(c){
+    var opt = document.createElement('option');
+    opt.value = c[0];
+    opt.textContent = c[0] + ' — ' + c[1] + (c[2] && c[1].indexOf(c[2]) === -1 ? ' (' + c[2] + ')' : '');
     sel.appendChild(opt);
   });
 }
@@ -684,17 +725,27 @@ function drawAltGraph(obj, isToday){
 function normalizeDesignation(q){
   if(!q) return null;
   var s = String(q).trim().toUpperCase().replace(/\s+/g, ' ');
-  var m = s.match(/^(MESSIER|M|NGC|IC)\s?0*(\d+)\s?([A-Z]*)$/);
+  var m = s.match(/^(MESSIER|CALDWELL|M|NGC|IC|C)\s?0*(\d+)\s?([A-Z]*)$/);
   if(!m) return null;
+  if(m[1] === 'CALDWELL' || m[1] === 'C') return 'C' + m[2];
   var pfx = (m[1] === 'MESSIER') ? 'M' : m[1];
   var body = m[2] + (m[3] || '');
   return pfx === 'M' ? 'M' + body : pfx + ' ' + body;
 }
 
+// Caldwell lookups: "C49" -> row, and "NGC 2237" -> "C49" (for the popup's "also known as").
+var CALDWELL_BY_ID = {}, CALDWELL_BY_XREF = {};
+if(typeof CALDWELL !== 'undefined') CALDWELL.forEach(function(r){
+  CALDWELL_BY_ID[r[0]] = r;
+  if(r[2] && !CALDWELL_BY_XREF[r[2]]) CALDWELL_BY_XREF[r[2]] = r[0];
+});
+
 function lookupObjectInfo(q){
   if(typeof OBJECT_INFO === 'undefined') return null;
   var key = normalizeDesignation(q);
-  if(key && Object.prototype.hasOwnProperty.call(OBJECT_INFO, key)) return {key: key, info: OBJECT_INFO[key]};
+  var cw = key && CALDWELL_BY_ID[key];
+  var infoKey = cw ? cw[2] : key;
+  if(infoKey && Object.prototype.hasOwnProperty.call(OBJECT_INFO, infoKey)) return {key: key, info: OBJECT_INFO[infoKey]};
   return null;
 }
 
@@ -703,6 +754,7 @@ var DESIG_NAME = (function(){
   var map = {};
   function add(rows){ if(rows) rows.forEach(function(r){ if(r && r[0] && !map[r[0]]) map[r[0]] = r[1]; }); }
   add(typeof MESSIER !== 'undefined' && MESSIER);
+  add(typeof CALDWELL !== 'undefined' && CALDWELL);
   add(typeof NGC_IC !== 'undefined' && NGC_IC);
   add(typeof NGC_CATALOG !== 'undefined' && NGC_CATALOG);
   return map;
@@ -827,7 +879,9 @@ function showObjectPopup(query, ra, dec){
 
   var rows = [];
   rows.push(['Designation', desig]);
-  var akaSrc = ((info && info.n && info.n !== name) ? info.n + ', ' : '') + ((info && info.aka) || '');
+  var cwRow = CALDWELL_BY_ID[desig];
+  var crossIds = cwRow ? (cwRow[2] || '') : (CALDWELL_BY_XREF[desig] ? 'Caldwell ' + CALDWELL_BY_XREF[desig].slice(1) : '');
+  var akaSrc = (crossIds ? crossIds + ', ' : '') + ((info && info.n && info.n !== name) ? info.n + ', ' : '') + ((info && info.aka) || '');
   if(akaSrc){
     var seen = {}, aka = akaSrc.split(',').map(function(s){ return s.trim(); }).filter(function(s){
       if(!s || s.toUpperCase() === desig.toUpperCase() || s === name) return false;
@@ -927,10 +981,14 @@ function initBestPanelResize(){
 
 document.addEventListener('DOMContentLoaded', function(){
   buildMessierSelect();
+  buildCaldwellSelect();
   buildNgcSelect();
   buildFlList();
 
   document.getElementById('messierSelect').addEventListener('change', function(){
+    if(this.value){ document.getElementById('searchInput').value = this.value; goTo(this.value, {popup:true}); }
+  });
+  document.getElementById('caldwellSelect').addEventListener('change', function(){
     if(this.value){ document.getElementById('searchInput').value = this.value; goTo(this.value, {popup:true}); }
   });
   document.getElementById('ngcSelect').addEventListener('change', function(){
